@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import { spawn } from 'node:child_process'
 import { buildMenu, handleAction, MenuItem } from './menu.js'
 import { startSysTrayWithRecovery } from './startup.js'
+import { TrayLogBuffer } from './trayLogs.js'
+import { startTrayDebugServer } from './debugServer.js'
 
 async function dynamicImportSystray(): Promise<any> {
   try {
@@ -45,10 +47,23 @@ async function isServerRunning(baseUrl: string): Promise<boolean> {
   }
 }
 
-async function launchServer(): Promise<void> {
-  console.log('Launching Junie Explorer server (bun run dev) ...')
-  const child = spawn('bun', ['run', 'dev'], { stdio: 'ignore', detached: true })
-  child.unref()
+async function launchServerAndCapture(logs: TrayLogBuffer): Promise<{ child: any }> {
+  logs.append('tray', 'Launching Junie Explorer server (bun run dev) ...')
+  const child = spawn('bun', ['run', 'dev'], { stdio: ['ignore', 'pipe', 'pipe'], detached: false })
+  child.stdout?.on('data', (chunk: Buffer) => {
+    for (const line of chunk.toString('utf8').split(/\r?\n/)) {
+      if (line) logs.append('server:out', line)
+    }
+  })
+  child.stderr?.on('data', (chunk: Buffer) => {
+    for (const line of chunk.toString('utf8').split(/\r?\n/)) {
+      if (line) logs.append('server:err', line)
+    }
+  })
+  child.on('exit', (code: number, signal: string) => {
+    logs.append('tray', `Server process exited code=${code} signal=${signal}`)
+  })
+  return { child }
 }
 
 function toSysTrayItems(items: MenuItem[]): any[] {
@@ -56,16 +71,16 @@ function toSysTrayItems(items: MenuItem[]): any[] {
     title: i.title,
     tooltip: i.title,
     checked: false,
-    enabled: true,
+    enabled: i.enabled !== false,
     // @ts-ignore nested items for systray
     items: i.items ? toSysTrayItems(i.items) : undefined,
   }))
 }
 
-function flattenActions(items: MenuItem[], acc: Array<Partial<MenuItem>> = []): Array<Partial<MenuItem>> {
+function flattenAll(items: MenuItem[], acc: MenuItem[] = []): MenuItem[] {
   for (const i of items) {
-    if (i.action) acc.push(i)
-    if (i.items) flattenActions(i.items, acc)
+    acc.push(i)
+    if (i.items) flattenAll(i.items, acc)
   }
   return acc
 }
@@ -83,22 +98,40 @@ async function main() {
 
   const icon = readIconBase64()
 
+  // Start tray debug server and buffer
+  const trayLogs = new TrayLogBuffer(1000)
+  const debugServer = await startTrayDebugServer(trayLogs)
+  trayLogs.append('tray', `Tray Debug server listening on ${debugServer.url}`)
+
   let serverUp = await isServerRunning(baseUrl)
+
+  let serverProcess: any | undefined
+
+  const controlMenu = (): MenuItem => ({
+    title: 'Junie Control',
+    items: [
+      { title: 'Start', action: 'startServer', enabled: !serverUp && !serverProcess },
+      { title: 'Stop', action: 'stopServer', enabled: !!serverProcess },
+      { title: 'Restart', action: 'restartServer', enabled: !!serverProcess },
+    ]
+  })
 
   const buildRuntimeMenu = async () => {
     if (!serverUp) {
-      // Minimal menu to start server or quit
+      // Minimal menu when server is not up yet
       const items: MenuItem[] = [
-        { title: 'Start Server', action: 'open' },
+        { title: 'Open Debug Log…', action: 'openDebug' },
+        controlMenu(),
         { title: 'Quit', action: 'quit' },
       ]
       return { items }
     }
-    return await buildMenu({ baseUrl })
+    const built = await buildMenu({ baseUrl })
+    return { items: [ { title: 'Open Debug Log…', action: 'openDebug' }, controlMenu(), ...built.items ] }
   }
 
   let menu = await buildRuntimeMenu()
-  let actions = flattenActions(menu.items)
+  let indexMap = flattenAll(menu.items)
 
   // Respect TRAY_CACHE_DIR override up-front
   if (process.env.TRAY_CACHE_DIR && !process.env.XDG_CACHE_HOME) {
@@ -122,21 +155,84 @@ async function main() {
     { fs, os, env: process.env, log: console.error }
   )
 
-  systray.onClick(async (action: any) => {
-    // Heuristic: systray2 provides seq_id that maps to click order across flattened items
-    // We map the click to our flattened actions array
-    const idx = action?.seq_id ?? -1
-    const selected = actions[idx]
+  // Simple spinner animation while starting: toggle icon on/off
+  let spinnerInterval: any | undefined
+  const setIcon = (iconBase64: string) => {
+    // Always include items to satisfy systray2 expectations
+    systray.sendAction({
+      type: 'update-menu',
+      menu: {
+        icon: iconBase64,
+        title: 'Junie Explorer',
+        tooltip: 'Junie Explorer',
+        items: toSysTrayItems(menu.items),
+      }
+    })
+  }
 
-    if (!serverUp && selected?.title === 'Start Server') {
-      await launchServer()
-      // give server a moment to start
-      setTimeout(async () => {
+  systray.onClick(async (action: any) => {
+    // systray2 seq_id maps to a pre-order traversal across ALL items (parents + children)
+    const idx = action?.seq_id ?? -1
+    const clicked = indexMap[idx]
+    const selected = clicked && !clicked.items?.length ? clicked : undefined
+
+    if (selected?.action === 'startServer') {
+      if (serverProcess) return
+      const { child } = await launchServerAndCapture(trayLogs)
+      serverProcess = child
+      openInBrowser(debugServer.url)
+      if (!spinnerInterval) {
+        let on = false
+        spinnerInterval = setInterval(() => { on = !on; setIcon(on ? '' : icon) }, 300)
+      }
+      const poll = setInterval(async () => {
         serverUp = await isServerRunning(baseUrl)
-        menu = await buildRuntimeMenu()
-        actions = flattenActions(menu.items)
-        systray.sendAction({ type: 'update-menu', menu: { ...systray.menu, items: toSysTrayItems(menu.items) } })
-      }, 2000)
+        if (serverUp) {
+          clearInterval(poll)
+          if (spinnerInterval) { clearInterval(spinnerInterval); spinnerInterval = undefined; setIcon(icon) }
+          menu = await buildRuntimeMenu()
+          indexMap = flattenAll(menu.items)
+          systray.sendAction({ type: 'update-menu', menu: { ...systray.menu, items: toSysTrayItems(menu.items), icon } })
+        }
+      }, 1000)
+      return
+    }
+
+    if (selected?.action === 'stopServer') {
+      if (!serverProcess) { trayLogs.append('tray', 'No managed server process to stop'); return }
+      trayLogs.append('tray', 'Stopping Junie Explorer…')
+      try { serverProcess.kill('SIGTERM') } catch {}
+      serverProcess = undefined
+      serverUp = false
+      menu = await buildRuntimeMenu()
+      indexMap = flattenAll(menu.items)
+      systray.sendAction({ type: 'update-menu', menu: { ...systray.menu, items: toSysTrayItems(menu.items) } })
+      return
+    }
+
+    if (selected?.action === 'restartServer') {
+      if (!serverProcess) { trayLogs.append('tray', 'Cannot restart: server not managed by tray'); return }
+      trayLogs.append('tray', 'Restarting Junie Explorer…')
+      try { serverProcess.kill('SIGTERM') } catch {}
+      serverProcess = undefined
+      serverUp = false
+      const { child } = await launchServerAndCapture(trayLogs)
+      serverProcess = child
+      openInBrowser(debugServer.url)
+      if (!spinnerInterval) {
+        let on = false
+        spinnerInterval = setInterval(() => { on = !on; setIcon(on ? '' : icon) }, 300)
+      }
+      const poll2 = setInterval(async () => {
+        serverUp = await isServerRunning(baseUrl)
+        if (serverUp) {
+          clearInterval(poll2)
+          if (spinnerInterval) { clearInterval(spinnerInterval); spinnerInterval = undefined; setIcon(icon) }
+          menu = await buildRuntimeMenu()
+          indexMap = flattenAll(menu.items)
+          systray.sendAction({ type: 'update-menu', menu: { ...systray.menu, items: toSysTrayItems(menu.items), icon } })
+        }
+      }, 1000)
       return
     }
 
@@ -148,11 +244,11 @@ async function main() {
       return
     }
 
-    await handleAction(selected, { baseUrl, opener: openInBrowser })
+    await handleAction(selected, { baseUrl, debugUrl: debugServer.url, opener: openInBrowser })
 
     // After reloads, rebuild menus to reflect any changes
     menu = await buildRuntimeMenu()
-    actions = flattenActions(menu.items)
+    indexMap = flattenAll(menu.items)
     systray.sendAction({ type: 'update-menu', menu: { ...systray.menu, items: toSysTrayItems(menu.items) } })
   })
 }

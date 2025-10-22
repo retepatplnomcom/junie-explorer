@@ -1,9 +1,10 @@
 export interface MenuItem {
   title: string
-  action?: 'open' | 'openDebug' | 'reloadAll' | 'reloadProject' | 'reloadIssue' | 'quit'
+  action?: 'open' | 'openDebug' | 'reloadAll' | 'reloadProject' | 'reloadIssue' | 'quit' | 'startServer' | 'stopServer' | 'restartServer'
   items?: MenuItem[]
   project?: string
   issue?: string
+  enabled?: boolean
 }
 
 export interface Menu {
@@ -53,7 +54,7 @@ export async function buildMenu(options: { baseUrl: string, fetcher?: Fetcher, m
   return menu
 }
 
-export async function handleAction(item: Partial<MenuItem> & { action?: MenuItem['action'] }, ctx: { baseUrl: string, fetcher?: Fetcher, opener?: (url: string) => void }) {
+export async function handleAction(item: Partial<MenuItem> & { action?: MenuItem['action'] }, ctx: { baseUrl: string, debugUrl?: string, fetcher?: Fetcher, opener?: (url: string) => void }) {
   const { baseUrl, fetcher = fetch, opener = (url: string) => { /* istanbul ignore next */ if (typeof window !== 'undefined') window.open(url, '_blank') } } = ctx
 
   switch (item.action) {
@@ -66,7 +67,8 @@ export async function handleAction(item: Partial<MenuItem> & { action?: MenuItem
       break
     }
     case 'openDebug': {
-      opener(`${baseUrl}/debug`)
+      const target = ctx.debugUrl || `${baseUrl}/debug`
+      opener(target)
       break
     }
     case 'reloadProject': {

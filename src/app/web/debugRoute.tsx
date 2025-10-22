@@ -60,10 +60,17 @@ router.get('/debug', async (req: AppRequest, res: AppResponse) => {
             } catch {}
 
             try {
-              const es = new EventSource('/api/admin/logs/stream')
-              es.onopen = () => { $status.textContent = 'live' }
-              es.onerror = () => { $status.textContent = 'disconnected' }
-              es.onmessage = (ev) => add(ev.data)
+              function connect(){
+                const es = new EventSource('/api/admin/logs/stream')
+                es.onopen = () => { $status.textContent = 'live' }
+                es.onerror = () => {
+                  $status.textContent = 'reconnecting…'
+                  try { es.close() } catch {}
+                  setTimeout(connect, 2000)
+                }
+                es.onmessage = (ev) => add(ev.data)
+              }
+              connect()
             } catch (e) {
               $status.textContent = 'error'
             }

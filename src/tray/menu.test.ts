@@ -54,8 +54,8 @@ test.describe('Tray Menu', () => {
     await handleAction({ action: 'reloadAll' }, { baseUrl, fetcher, opener })
     expect(calls.some(c => c.method === 'POST' && c.url.endsWith('/api/admin/reload/all'))).toBeTruthy()
 
-    await handleAction({ action: 'openDebug' }, { baseUrl, fetcher, opener })
-    expect(opened.some(u => u.endsWith('/debug'))).toBeTruthy()
+    await handleAction({ action: 'openDebug' }, { baseUrl, fetcher, opener, debugUrl: 'http://127.0.0.1:12345/' })
+    expect(opened.some(u => u === 'http://127.0.0.1:12345/')).toBeTruthy()
 
     await handleAction({ action: 'reloadProject', project: 'DemoProject' }, { baseUrl, fetcher, opener })
     expect(calls.some(c => c.method === 'POST' && c.url.endsWith('/api/admin/reload/project/DemoProject'))).toBeTruthy()
