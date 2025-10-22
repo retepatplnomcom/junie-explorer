@@ -80,6 +80,21 @@ router.get('/api/admin/logs/stream', async (req: AppRequest, res: AppResponse) =
   }
 })
 
+// Graceful shutdown (localhost only)
+router.post('/api/admin/shutdown', async (req: AppRequest, res: AppResponse) => {
+  try {
+    // Respond first, then exit shortly after so the response can flush
+    res.json({ ok: true })
+    setTimeout(() => {
+      try { console.log('Admin: shutdown requested, exiting process') } catch {}
+      process.exit(0)
+    }, 150)
+  } catch (e) {
+    console.error('admin: shutdown error', e)
+    res.status(500).json({ error: 'Internal Server Error' })
+  }
+})
+
 // Reload all
 router.post('/api/admin/reload/all', async (req: AppRequest, res: AppResponse) => {
   try {

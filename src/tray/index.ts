@@ -108,8 +108,9 @@ async function main() {
   let serverProcess: any | undefined
 
   const controlMenu = (): MenuItem => ({
-    title: 'Junie Control',
+    title: 'JE Control',
     items: [
+      { title: 'Select an action…', enabled: false },
       { title: 'Start', action: 'startServer', enabled: !serverUp && !serverProcess },
       { title: 'Stop', action: 'stopServer', enabled: !!serverProcess },
       { title: 'Restart', action: 'restartServer', enabled: !!serverProcess },
@@ -127,7 +128,8 @@ async function main() {
       return { items }
     }
     const built = await buildMenu({ baseUrl })
-    return { items: [ { title: 'Open Debug Log…', action: 'openDebug' }, controlMenu(), ...built.items ] }
+    const items: MenuItem[] = [ { title: 'Open Debug Log…', action: 'openDebug' }, controlMenu(), ...built.items ]
+    return { items }
   }
 
   let menu = await buildRuntimeMenu()
@@ -155,22 +157,36 @@ async function main() {
     { fs, os, env: process.env, log: console.error }
   )
 
-  // Simple spinner animation while starting: toggle icon on/off
-  let spinnerInterval: any | undefined
-  const setIcon = (iconBase64: string) => {
-    // Always include items to satisfy systray2 expectations
-    systray.sendAction({
+  // Track when we last updated the menu to ignore spurious events right after open/update
+  let lastMenuUpdate = Date.now()
+  const updateMenu = (nextItems?: MenuItem[], nextIcon?: string) => {
+    if (nextItems) {
+      menu.items = nextItems
+      indexMap = flattenAll(menu.items)
+    }
+    const payload = {
       type: 'update-menu',
       menu: {
-        icon: iconBase64,
+        icon: nextIcon ?? icon,
         title: 'Junie Explorer',
         tooltip: 'Junie Explorer',
         items: toSysTrayItems(menu.items),
       }
-    })
+    }
+    lastMenuUpdate = Date.now()
+    systray.sendAction(payload)
+  }
+
+  // Simple spinner animation while starting: toggle icon on/off
+  let spinnerInterval: any | undefined
+  const setIcon = (iconBase64: string) => {
+    updateMenu(undefined, iconBase64)
   }
 
   systray.onClick(async (action: any) => {
+    // Log event for diagnostics and ignore events fired immediately after menu updates
+    try { trayLogs.append('tray', `click: ${JSON.stringify(action)}`) } catch {}
+    if (Date.now() - lastMenuUpdate < 200) return
     // systray2 seq_id maps to a pre-order traversal across ALL items (parents + children)
     const idx = action?.seq_id ?? -1
     const clicked = indexMap[idx]
@@ -199,11 +215,28 @@ async function main() {
     }
 
     if (selected?.action === 'stopServer') {
-      if (!serverProcess) { trayLogs.append('tray', 'No managed server process to stop'); return }
       trayLogs.append('tray', 'Stopping Junie Explorer…')
-      try { serverProcess.kill('SIGTERM') } catch {}
-      serverProcess = undefined
-      serverUp = false
+      if (serverProcess) {
+        try { serverProcess.kill('SIGTERM') } catch {}
+        serverProcess = undefined
+        serverUp = false
+      } else if (await isServerRunning(baseUrl)) {
+        try {
+          const headers: any = {}
+          if (process.env.JUNIE_ADMIN_TOKEN) headers['X-Admin-Token'] = process.env.JUNIE_ADMIN_TOKEN
+          await fetch(`${baseUrl}/api/admin/shutdown`, { method: 'POST', headers })
+        } catch {}
+        // Poll until down
+        const pollDown = setInterval(async () => {
+          if (!(await isServerRunning(baseUrl))) {
+            clearInterval(pollDown)
+            menu = await buildRuntimeMenu()
+            indexMap = flattenAll(menu.items)
+            systray.sendAction({ type: 'update-menu', menu: { ...systray.menu, items: toSysTrayItems(menu.items) } })
+          }
+        }, 500)
+      }
+      // Immediate UI refresh
       menu = await buildRuntimeMenu()
       indexMap = flattenAll(menu.items)
       systray.sendAction({ type: 'update-menu', menu: { ...systray.menu, items: toSysTrayItems(menu.items) } })
@@ -211,11 +244,28 @@ async function main() {
     }
 
     if (selected?.action === 'restartServer') {
-      if (!serverProcess) { trayLogs.append('tray', 'Cannot restart: server not managed by tray'); return }
       trayLogs.append('tray', 'Restarting Junie Explorer…')
-      try { serverProcess.kill('SIGTERM') } catch {}
-      serverProcess = undefined
-      serverUp = false
+      const stopExternal = async () => {
+        try {
+          const headers: any = {}
+          if (process.env.JUNIE_ADMIN_TOKEN) headers['X-Admin-Token'] = process.env.JUNIE_ADMIN_TOKEN
+          await fetch(`${baseUrl}/api/admin/shutdown`, { method: 'POST', headers })
+        } catch {}
+        return new Promise<void>((resolve) => {
+          const pollDown = setInterval(async () => {
+            if (!(await isServerRunning(baseUrl))) { clearInterval(pollDown); resolve() }
+          }, 500)
+        })
+      }
+
+      if (serverProcess) {
+        try { serverProcess.kill('SIGTERM') } catch {}
+        serverProcess = undefined
+        serverUp = false
+      } else if (await isServerRunning(baseUrl)) {
+        await stopExternal()
+      }
+
       const { child } = await launchServerAndCapture(trayLogs)
       serverProcess = child
       openInBrowser(debugServer.url)

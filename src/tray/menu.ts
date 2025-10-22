@@ -1,6 +1,6 @@
 export interface MenuItem {
   title: string
-  action?: 'open' | 'openDebug' | 'reloadAll' | 'reloadProject' | 'reloadIssue' | 'quit' | 'startServer' | 'stopServer' | 'restartServer'
+  action?: 'open' | 'openDebug' | 'reloadAll' | 'reloadProject' | 'reloadIssue' | 'quit' | 'startServer' | 'stopServer' | 'restartServer' | 'noop'
   items?: MenuItem[]
   project?: string
   issue?: string
