@@ -346,3 +346,95 @@ Check out [contribution](CONTRIBUTING.md) guidelines
 
 ## License
 Apache 2.0 (See [License](LICENSE))
+
+
+
+## System Tray (macOS, Windows, Linux)
+
+Junie Explorer includes an optional system tray utility that provides quick actions:
+
+- Open Junie Explorer in your default browser
+- Reload all logs
+- Reload specific project logs
+- Reload specific issue logs
+- Quit the tray
+
+The tray runs as a separate process and communicates with the server over localhost.
+
+Prerequisites:
+- Install the tray native helper dependency (cross‑platform):
+  ```sh
+  bun add systray2
+  ```
+
+Run the tray:
+- If the server is already running on PORT (default 3000):
+  ```sh
+  bun run tray
+  ```
+- If the server is not running, the tray will offer to launch it. Alternatively start it yourself:
+  ```sh
+  bun run dev
+  # then
+  bun run tray
+  ```
+
+Admin API (localhost only):
+- The tray uses internal admin endpoints, only accessible from localhost
+  - `POST /api/admin/reload/all`
+  - `POST /api/admin/reload/project/:projectId`
+  - `POST /api/admin/reload/issue/:projectId/:issueId`
+  - `GET /api/admin/projects` → `[{ name }]`
+  - `GET /api/admin/projects/:projectId/issues` → `[{ id, name }]`
+- Optional token protection: set `JUNIE_ADMIN_TOKEN` in the environment and pass it via `X-Admin-Token` header if you build your own client.
+
+Notes:
+- Icons: the tray uses `public/icons/favicon.png`. On Windows, it will be converted automatically by the helper.
+- Base URL/PORT: set `BASE_URL` or `PORT` to match your server.
+- The tray will dynamically build submenus for Projects and Issues; for very large workspaces, it caps to the first 25 issues per project and recommends using the web UI for more.
+
+### Troubleshooting (Linux)
+
+If the tray fails to start with `EACCES` (permission denied) similar to:
+```
+EACCES: permission denied, posix_spawn '/home/<user>/.cache/node-systray/<ver>/tray_linux_release'
+```
+Try the following in order:
+
+1) Make the helper executable and retry:
+```sh
+chmod +x ~/.cache/node-systray/*/tray_linux_release
+bun run tray
+```
+
+2) Clear the cache so it re-extracts with correct permissions:
+```sh
+rm -rf ~/.cache/node-systray
+bun run tray
+```
+
+3) If your cache is on a `noexec` mount, move cache to an exec-enabled location:
+```sh
+export XDG_CACHE_HOME="$HOME/.local/share/cache"
+rm -rf ~/.cache/node-systray "$XDG_CACHE_HOME"/node-systray
+bun run tray
+```
+
+3a) Prefer an explicit cache dir just for the tray helper (the app will also auto‑relocate on EACCES):
+```sh
+export TRAY_CACHE_DIR="$HOME/.local/share/cache"
+# optional: clear existing caches so the helper re-extracts
+rm -rf ~/.cache/node-systray "$TRAY_CACHE_DIR"/node-systray
+bun run tray
+```
+
+Notes:
+- The tray now attempts automatic recovery on Linux: it will try `chmod +x`, then relocate the helper cache to an exec-enabled directory (`$TRAY_CACHE_DIR`, `$XDG_RUNTIME_DIR`, `$TMPDIR`, or `$HOME/.local/share/cache`) and retry.
+- Wayland and X11 are both supported. Ensure your desktop provides a StatusNotifier/AppIndicator tray host (e.g., GNOME typically requires the AppIndicator extension).
+
+4) Ensure tray libs are installed (Debian/Ubuntu):
+```sh
+sudo apt-get update && sudo apt-get install -y libayatana-appindicator3-1 libappindicator3-1
+```
+
+5) Ensure a GUI session is active (`DISPLAY` or `WAYLAND_DISPLAY` is set).

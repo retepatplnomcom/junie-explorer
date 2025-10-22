@@ -9,6 +9,9 @@
   "scripts": {
     "start": "bun run dev",
     "dev": "bun install && bun run build:css && bun run build:static && bun src/index.ts",
+    "tray": "bun src/tray/index.ts",
+    "start:tray": "bun src/tray/index.ts",
+    "start:both": "bash -c 'bun run dev & sleep 2 && bun run tray'",
     "test:cucumber": "NODE_OPTIONS=\"--no-warnings\" JETBRAINS_LOG_PATH=\"./fixtures\" bunx --bun cucumber-js --tags \"not @pending\"",
     "test": "bunx playwright test",
     "test:ui": "bunx playwright test --ui",
@@ -37,6 +40,7 @@
     "marked": "^15.0.12",
     "mime-types": "^3.0.1",
     "semver": "^7.7.2",
+    "systray2": "^2.1.4",
     "tailwindcss": "^4.1.11",
     "zod": "^4.0.14"
   },
